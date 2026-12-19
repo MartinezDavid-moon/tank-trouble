@@ -216,15 +216,16 @@
     mode: '1p',          // '1p' | '2p'
     aiDiff: 'normal',    // 'easy' | 'normal' | 'hard'
     tankColors: [TANK_COLORS[0], TANK_COLORS[1]],
+    pendingTankColors: [TANK_COLORS[0], TANK_COLORS[1]],
     selectModePending: '1p',
     selectStep: 1,       // 1 = P1选色, 2 = P2选色
     paused: false,
     started: false,
     round: 1,
     scores: [0, 0],
-    roundPhase: 'playing', // 'playing' | 'postkill'
+    roundPhase: 'playing', // 'playing' | 'postkill' | 'transition'
     postKillTimer: 0,
-    winnerText: '',
+    pendingNextRound: false,
     maze: null,
     tanks: [],
     bullets: [],
@@ -566,16 +567,17 @@
     let remaining = maxLen;
 
     for (let b = 0; b <= maxBounces && remaining > 1; b++) {
-      const res = raycastAABB(cx, cy, dx, dy, remaining, walls, 0.5);
+      const res = raycastAABB(cx, cy, dx, dy, remaining, walls, 0);
       points.push({ x: res.x, y: res.y });
       if (!res.hit) break;
+      if (res.nx === 0 && res.ny === 0) break;
       remaining -= res.dist;
       // 反射向量
       if (res.nx !== 0) dx = -dx;
       if (res.ny !== 0) dy = -dy;
-      // 往外偏移一点避免自交
-      cx = res.x + res.nx * 1.2 + dx * 0.5;
-      cy = res.y + res.ny * 1.2 + dy * 0.5;
+      // 仅沿命中法线微偏移，避免在内凹墙角附近步进到邻接墙体内部
+      cx = res.x + res.nx * 0.5;
+      cy = res.y + res.ny * 0.5;
     }
     return points;
   }
@@ -611,8 +613,6 @@
       aiState: {
         repathTimer: 0,
         targetCell: null,
-        dodgeTimer: 0,
-        dodgeDir: 0,
         stuckTimer: 0,
         lastX: x,
         lastY: y,
@@ -626,6 +626,8 @@
       clearTimeout(state.transitionTimer);
       state.transitionTimer = null;
     }
+    state.pendingNextRound = false;
+    state.justPressed.clear();
     state.maze = generateMaze();
     state.bullets = [];
     state.lasers = [];
@@ -765,7 +767,6 @@
       const frag = state.bullets.find(b => b.id === tank.activeFragId);
       if (frag) {
         detonateFrag(frag);
-        tank.activeFragId = null;
         return;
       }
       tank.activeFragId = null;
@@ -922,7 +923,7 @@
         life: 3.1,
         maxLife: 3.1,
         age: 0,
-        bounced: true, // 碎片弹出生即可伤人（包含自己，但有短暂 0.08s 保护）
+        bounced: true, // 碎片弹出生即可伤人（包含自己，但有短暂 0.12s 保护）
       });
     }
     spawnExplosion(frag.x, frag.y, '#f97316', 20, 0.85);
@@ -1669,6 +1670,7 @@
 
     if (state.paused) ui.roundStatus.textContent = '已暂停';
     else if (state.roundPhase === 'playing') ui.roundStatus.textContent = '战斗中';
+    else if (state.roundPhase === 'postkill') ui.roundStatus.textContent = `结算倒计时 ${state.postKillTimer.toFixed(1)}s`;
 
     const p1 = state.tanks[0];
     const p2 = state.tanks[1];
@@ -1731,6 +1733,7 @@
   function openTankSelect(mode) {
     state.selectModePending = mode;
     state.selectStep = 1;
+    state.pendingTankColors = [state.tankColors[0], state.tankColors[1]];
     ui.startScreen.classList.add('hidden');
     ui.gameShell.classList.add('hidden');
     ui.tankSelectScreen.classList.remove('hidden');
@@ -1742,8 +1745,8 @@
     const diffShort = { easy: '简单', normal: '普通', hard: '困难' }[state.aiDiff] || '普通';
     ui.selectModeTag.textContent = is1P ? `1P VS AI · ${diffShort}` : '2P VERSUS';
 
-    const c1 = state.tankColors[0];
-    const c2 = state.tankColors[1];
+    const c1 = state.pendingTankColors[0];
+    const c2 = state.pendingTankColors[1];
 
     ui.slotP1ColorName.textContent = c1.name;
     ui.slotP1Preview.innerHTML = renderTankPreviewSVG(c1, '1');
@@ -1790,7 +1793,7 @@
     }
 
     const activeIndex = (!is1P && state.selectStep === 2) ? 1 : 0;
-    const activeColorId = state.tankColors[activeIndex].id;
+    const activeColorId = state.pendingTankColors[activeIndex].id;
 
     ui.colorGrid.innerHTML = TANK_COLORS.map(c => `
       <button type="button" class="color-option ${c.id === activeColorId ? 'selected' : ''}" data-color-id="${c.id}">
@@ -1804,7 +1807,7 @@
       btn.addEventListener('click', () => {
         const chosen = TANK_COLORS.find(c => c.id === btn.dataset.colorId);
         if (chosen) {
-          state.tankColors[activeIndex] = chosen;
+          state.pendingTankColors[activeIndex] = chosen;
           renderTankSelectUI();
         }
       });
@@ -1825,6 +1828,7 @@
   }
 
   function setPauseButtonUI() {
+    if (!hasDOM) return;
     ui.btnPause.innerHTML = `${state.paused ? '继续' : '暂停'} <span class="kbd">⌫</span>`;
   }
 
@@ -1834,23 +1838,43 @@
     state.round = 1;
     state.started = true;
     state.paused = false;
+    state.keys.clear();
+    state.justPressed.clear();
     setPauseButtonUI();
-    ui.startScreen.classList.add('hidden');
-    ui.tankSelectScreen.classList.add('hidden');
-    ui.gameShell.classList.remove('hidden');
+    if (hasDOM) {
+      ui.startScreen.classList.add('hidden');
+      ui.tankSelectScreen.classList.add('hidden');
+      ui.gameShell.classList.remove('hidden');
+    }
     startNewRound();
   }
 
   function togglePause() {
     state.paused = !state.paused;
+    state.keys.clear();
+    state.justPressed.clear();
     setPauseButtonUI();
-    if (state.roundPhase !== 'transition') {
-      if (state.paused) {
+
+    if (state.paused) {
+      if (state.roundPhase === 'transition' && state.transitionTimer) {
+        clearTimeout(state.transitionTimer);
+        state.transitionTimer = null;
+        state.pendingNextRound = true;
+      }
+      if (hasDOM) {
         ui.bannerTitle.textContent = '游戏已暂停';
         ui.bannerTitle.style.color = '#facc15';
         ui.bannerSub.textContent = '按 Backspace 键或点击“继续”恢复战斗';
         ui.roundBanner.classList.remove('hidden');
-      } else {
+      }
+    } else {
+      if (state.pendingNextRound) {
+        state.pendingNextRound = false;
+        state.round++;
+        startNewRound();
+        return;
+      }
+      if (hasDOM) {
         ui.roundBanner.classList.add('hidden');
       }
     }
@@ -1859,20 +1883,22 @@
 
   function initBrowserRuntime() {
     window.addEventListener('keydown', (e) => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Backspace'].includes(e.code)) {
+      const inBattle = state.started &&
+        ui.startScreen.classList.contains('hidden') &&
+        ui.tankSelectScreen.classList.contains('hidden');
+
+      if (inBattle && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Backspace'].includes(e.code)) {
         e.preventDefault();
       }
-      if (!state.keys.has(e.code)) {
-        state.justPressed.add(e.code);
-      }
-      state.keys.add(e.code);
 
-      if (
-        e.code === 'Backspace' &&
-        state.started &&
-        ui.startScreen.classList.contains('hidden') &&
-        ui.tankSelectScreen.classList.contains('hidden')
-      ) {
+      if (inBattle && !state.paused) {
+        if (!state.keys.has(e.code)) {
+          state.justPressed.add(e.code);
+        }
+        state.keys.add(e.code);
+      }
+
+      if (e.code === 'Backspace' && inBattle) {
         togglePause();
       }
     });
@@ -1914,6 +1940,7 @@
         renderTankSelectUI();
         return;
       }
+      state.tankColors = [state.pendingTankColors[0], state.pendingTankColors[1]];
       switchMode(state.selectModePending);
     });
 
@@ -1952,7 +1979,14 @@
     });
 
     ui.btnMainMenu.addEventListener('click', () => {
+      if (state.roundPhase === 'transition' && state.transitionTimer) {
+        clearTimeout(state.transitionTimer);
+        state.transitionTimer = null;
+        state.pendingNextRound = true;
+      }
       state.paused = true;
+      state.keys.clear();
+      state.justPressed.clear();
       setPauseButtonUI();
       ui.roundBanner.classList.add('hidden');
       ui.gameShell.classList.add('hidden');
@@ -1964,10 +1998,19 @@
 
     ui.btnResumeMatch.addEventListener('click', () => {
       state.paused = false;
+      state.keys.clear();
+      state.justPressed.clear();
       setPauseButtonUI();
       ui.startScreen.classList.add('hidden');
       ui.gameShell.classList.remove('hidden');
-      updateHUD();
+      if (state.pendingNextRound) {
+        state.pendingNextRound = false;
+        state.round++;
+        startNewRound();
+      } else {
+        ui.roundBanner.classList.add('hidden');
+        updateHUD();
+      }
     });
 
     syncStartDiffUI();
@@ -1995,7 +2038,7 @@
       generateMaze, cellCenter, posToCell, canPass, bfsNextStep,
       pointInWall, resolveCircleWalls, raycastAABB, segCircleHit, traceBounceRay, normalizeAngle,
       createTank, getSafeMuzzle, stepBullet, killTank, detonateFrag, resolveRoundOutcome,
-      startNewRound, update, finishRound,
+      startNewRound, update, finishRound, togglePause,
     };
   }
 })();

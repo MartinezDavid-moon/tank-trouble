@@ -12,7 +12,11 @@ function resetStateForTest() {
   game.state.round = 1;
   game.state.paused = false;
   game.state.started = true;
+  game.state.pendingNextRound = false;
+  game.state.keys.clear();
+  game.state.justPressed.clear();
   game.state.tankColors = [game.TANK_COLORS[0], game.TANK_COLORS[1]];
+  game.state.pendingTankColors = [game.TANK_COLORS[0], game.TANK_COLORS[1]];
 }
 
 describe('迷宫生成与全图连通性', () => {
@@ -198,5 +202,49 @@ describe('7 种坦克颜色配置与重复选色', () => {
 
     expect(game.state.tanks[0].color).toBe(purple.color);
     expect(game.state.tanks[1].color).toBe(purple.color);
+  });
+});
+
+describe('边界回归：墙角激光折射与暂停状态清理', () => {
+  beforeEach(resetStateForTest);
+  afterEach(resetStateForTest);
+
+  test('traceBounceRay 在内凹直角墙角应连续反弹而非卡死零步长', () => {
+    const walls = [
+      { x: 100, y: 100, w: 200, h: 6, isBorder: false },
+      { x: 100, y: 100, w: 6, h: 200, isBorder: false },
+    ];
+    // 向内角 (106, 106) 附近发射射线（先撞顶墙 y=106 再撞左墙 x=106）
+    const pts = game.traceBounceRay(112, 111.5, -Math.PI * 0.75, 300, 4, walls);
+    expect(pts.length).toBeGreaterThanOrEqual(4);
+    for (let i = 1; i < pts.length; i++) {
+      const segLen = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      expect(segLen).toBeGreaterThan(0.1);
+    }
+    const last = pts[pts.length - 1];
+    expect(last.x).toBeGreaterThan(150);
+    expect(last.y).toBeGreaterThan(150);
+  });
+
+  test('暂停应清空残留按键并在回合过渡期安全延迟推进下一局', () => {
+    game.startNewRound();
+    game.state.justPressed.add('Space');
+    game.finishRound();
+    expect(game.state.roundPhase).toBe('transition');
+    expect(game.state.transitionTimer).not.toBeNull();
+
+    // 在 transition 阶段暂停：取消定时器并清空按键残留
+    game.togglePause();
+    expect(game.state.paused).toBe(true);
+    expect(game.state.transitionTimer).toBeNull();
+    expect(game.state.pendingNextRound).toBe(true);
+    expect(game.state.justPressed.size).toBe(0);
+
+    // 恢复时应立即进入第 2 回合且不会开局卡死
+    game.togglePause();
+    expect(game.state.paused).toBe(false);
+    expect(game.state.pendingNextRound).toBe(false);
+    expect(game.state.round).toBe(2);
+    expect(game.state.roundPhase).toBe('playing');
   });
 });

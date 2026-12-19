@@ -1,9 +1,12 @@
-"""将拆分版源码 (index.html + style.css + game.js) 打包为单文件分发版 D:\\Antigravity\\tank-trouble\\index.html。"""
+"""将拆分版源码 (index.html + style.css + game.js) 打包为单文件分发版 dist/tank-trouble.html 与 ..\\tank-trouble\\index.html。"""
 
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-DIST_FILE = ROOT.parent / "tank-trouble" / "index.html"
+DIST_FILES = [
+    ROOT / "dist" / "tank-trouble.html",
+    ROOT.parent / "tank-trouble" / "index.html",
+]
 
 
 def indent_block(text: str, spaces: int = 4) -> str:
@@ -28,10 +31,12 @@ def build() -> None:
     bundled_js = f"  <script>\n{indent_block(js, 4)}\n  </script>"
 
     output = html.replace(css_tag, bundled_css, 1).replace(js_tag, bundled_js, 1)
+    size = len(output.encode("utf-8"))
 
-    DIST_FILE.parent.mkdir(parents=True, exist_ok=True)
-    DIST_FILE.write_text(output, encoding="utf-8", newline="\n")
-    print(f"Built single-file bundle: {DIST_FILE} ({len(output.encode('utf-8'))} bytes)")
+    for dist_file in DIST_FILES:
+        dist_file.parent.mkdir(parents=True, exist_ok=True)
+        dist_file.write_text(output, encoding="utf-8", newline="\n")
+        print(f"Built single-file bundle: {dist_file} ({size} bytes)")
 
 
 if __name__ == "__main__":
